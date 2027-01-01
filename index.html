@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>تِبراس</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#23205c"><link rel="apple-touch-icon" href="icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&family=Lalezar&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#23205c;--card:#fff;--ink:#1a1840;--gold:#ffc93c;--red:#d94452;--green:#17855a}
+*{box-sizing:border-box;font-family:Cairo,Tahoma,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:520px;margin:auto;padding:14px}
+h1{font-family:Lalezar,Cairo;color:var(--gold);font-size:46px;margin:4px 0;text-align:center}
+section{background:var(--card);border-radius:18px;padding:14px;margin-bottom:12px}
+input,select,button{width:100%;padding:11px;margin:4px 0;border-radius:10px;border:2px solid #ddd;font-size:16px;background:#fff;color:var(--ink)}
+button{font-weight:700;cursor:pointer}.go{background:var(--gold);border-color:var(--gold)}
+.on{border-color:var(--bg);background:#e8e7ff}.ok{background:var(--green);color:#fff}.no{background:var(--red);color:#fff}
+.row{display:flex;gap:8px}[hidden]{display:none!important}
+#ladder{display:flex;gap:5px;align-items:flex-end}#ladder div{flex:1;text-align:center;font-size:12px;background:#eee;border-radius:6px}
+#ladder div.cur{background:var(--gold);font-weight:700}
+#chat{height:200px;overflow:auto}#chat p{margin:6px 0}#chat b{cursor:pointer;color:#4a45b5}
+li{display:flex;justify-content:space-between}ul{list-style:none;padding:0}
+</style></head><body><main>
+<h1>تِبراس</h1>
+<section id="home">
+<input id="name" maxlength="16" placeholder="اسمك">
+<select id="cat"><option>منوعات</option><option>عامة</option><option>ثقافة</option><option>دين</option><option>رياضة</option></select>
+<button class="go" id="create">أنشئ غرفة</button>
+<input id="code" maxlength="5" placeholder="كود الغرفة" dir="ltr">
+<button id="join">ادخل الغرفة</button>
+<small>بدخولك أنت توافق على عدم إرسال إساءات أو محتوى مخالف في الشات.</small>
+</section>
+<div id="room" hidden>
+<section><div class="row"><b id="info"></b><button id="copy">نسخ الكود</button></div>
+<ul id="players"></ul><button class="go" id="start" hidden>ابدأ المسابقة</button></section>
+<section id="game" hidden>
+<div id="ladder"></div><p id="meta"></p><h2 id="q"></h2><div id="opts"></div>
+<div class="row"><button id="x2">ضاعف ×2</button><button id="steal">اسرق من المتصدر</button></div>
+</section>
+<section><div id="chat"></div><div class="row"><input id="msg" maxlength="200" placeholder="رسالة"><button class="go" id="send">إرسال</button></div><div id="mod"></div></section>
+</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="questions.js"></script>
+<script src="config.js"></script>
+<script>
+// ضع بيانات مشروعك هنا (المفتاح العام فقط، وليس service_role)
+const LEVELS=["سهل","متوسط","صعب","صعب جداً"], TIME=20;
+const $=id=>document.getElementById(id), id=Math.random().toString(36).slice(2,10), muted=new Set();
+let sb,ch,me,code,isHost=false,players={},scores={},cur=null,power=null,used={},choice=null,tick;
+let list=[],n=0,answers={},timer,playing=false;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
+const mix=a=>a.map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+const send=(t,d={})=>ch.send({type:"broadcast",event:"m",payload:{t,from:id,...d}});
+
+function enter(host){
+  me=$("name").value.trim(); code=host?Math.random().toString(36).slice(2,7).toUpperCase().padEnd(5,"X"):$("code").value.trim().toUpperCase();
+  if(!me||code.length!==5) return alert("اكتب اسمك وكود من 5 حروف");
+  const online=SUPABASE_URL&&SUPABASE_KEY;
+  if(online&&!window.supabase) return alert("تأكد من الإنترنت وأعد فتح التطبيق");
+  isHost=host; if(online) sb=sb||supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+  ch=!online?localChannel("tebras-"+code):sb.channel("tebras-"+code,{config:{broadcast:{self:true},presence:{key:id}}});
+  ch.on("broadcast",{event:"m"},({payload})=>on(payload))
+    .on("presence",{event:"sync"},roster)
+    .subscribe(s=>{ if(s==="SUBSCRIBED") ch.track({name:me,host}); });
+  $("home").hidden=true; $("room").hidden=false; $("start").hidden=!host;
+}
+// وضع التجربة: بين تبويبات نفس المتصفح فقط
+function localChannel(room){
+  const bus=new BroadcastChannel(room), people={}, h={};
+  let mine;
+  const sync=()=>h.sync();
+  bus.onmessage=({data:d})=>{
+    if(d.k==="msg") h.broadcast({payload:d.payload});
+    if(d.k==="hello"||d.k==="here"){people[d.id]=[d.meta];if(d.k==="hello"&&mine)bus.postMessage({k:"here",id,meta:mine});sync();}
+    if(d.k==="bye"){delete people[d.id];sync();}
+  };
+  addEventListener("pagehide",()=>bus.postMessage({k:"bye",id}));
+  return {
+    on(type,o,cb){h[type]=cb;return this;},
+    subscribe(cb){setTimeout(()=>cb("SUBSCRIBED"));return this;},
+    track(meta){mine=meta;people[id]=[meta];bus.postMessage({k:"hello",id,meta});sync();},
+    presenceState:()=>people,
+    send({payload}){bus.postMessage({k:"msg",payload});setTimeout(()=>h.broadcast({payload}));}
+  };
+}
+function roster(){
+  const s=ch.presenceState(); players={};
+  for(const k in s) players[k]=s[k][0];
+  const hasHost=Object.values(players).some(p=>p.host);
+  $("info").textContent=(SUPABASE_URL?"":"تجربة محلية، ")+"الغرفة "+code+(hasHost?"":" (لا يوجد مضيف، تأكد من الكود)");
+  draw();
+}
+function draw(){
+  $("players").replaceChildren(...Object.entries(players).sort((a,b)=>(scores[b[0]]||0)-(scores[a[0]]||0)).map(([k,p])=>{
+    const li=el("li",""); li.append(el("span",p.name+(p.host?" 👑":"")),el("b",scores[k]||0)); return li;}));
+}
+// المضيف يدير اللعبة
+function start(){
+  const c=$("cat").value, pool=Q.filter(q=>c==="منوعات"||q[0]===c);
+  list=LEVELS.flatMap((_,l)=>mix(pool.filter(q=>q[1]===l)).slice(0,2));
+  n=0; scores={}; playing=true; $("start").hidden=true; send("reset"); ask();
+}
+function ask(){
+  const q=list[n]; answers={};
+  cur={n,total:list.length,level:q[1],q:q[2],opts:mix(q.slice(3))};
+  send("q",cur); clearTimeout(timer); timer=setTimeout(reveal,TIME*1000);
+}
+function reveal(){
+  if(!playing) return; playing=false; clearTimeout(timer);
+  const right=list[n][3], pts=(list[n][1]+1)*10, steals=[];
+  for(const [k,a] of Object.entries(answers)){
+    const ok=a.choice===right;
+    scores[k]=(scores[k]||0)+(ok?pts*(a.power==="x2"?2:1):(a.power==="x2"?-pts:0));
+    if(ok&&a.power==="steal") steals.push(k);
+  }
+  for(const k of steals){
+    const top=Object.keys(scores).filter(x=>x!==k).sort((a,b)=>scores[b]-scores[a])[0];
+    if(top&&scores[top]>0){const v=Math.min(pts,scores[top]);scores[top]-=v;scores[k]+=v;}
+  }
+  send("res",{right,scores});
+  setTimeout(()=>{ if(++n<list.length){playing=true;ask();} else {send("end");$("start").hidden=false;} },4000);
+}
+function on(m){
+  if(m.t==="chat"){ if(!muted.has(m.from)) chat(m); return; }
+  if(m.t==="ans"){
+    if(isHost&&playing&&m.n===n&&!answers[m.from]){
+      answers[m.from]=m;
+      if(Object.keys(players).every(k=>answers[k])) reveal();
+    }
+    return;
+  }
+  if(!players[m.from]?.host) return;
+  if(m.t==="reset"){scores={};used={};draw();}
+  if(m.t==="q") show(m);
+  if(m.t==="res"){
+    clearInterval(tick); scores=m.scores; draw();
+    [...$("opts").children].forEach(b=>{b.disabled=true;
+      if(b.textContent===m.right) b.className="ok"; else if(b.textContent===choice) b.className="no";});
+  }
+  if(m.t==="end"){$("meta").textContent="انتهت المسابقة. الترتيب بالأعلى.";$("q").textContent="🏆";$("opts").replaceChildren();}
+}
+function show(m){
+  cur=m; choice=null; power=null; $("game").hidden=false;
+  $("ladder").replaceChildren(...LEVELS.map((t,i)=>{const d=el("div",t,i===m.level?"cur":"");d.style.height=26+i*8+"px";return d}));
+  let left=TIME; const meta=()=>$("meta").textContent=`سؤال ${m.n+1} من ${m.total}، الوقت ${left}`;
+  clearInterval(tick); meta(); tick=setInterval(()=>{if(left>0){left--;meta();}},1000);
+  $("q").textContent=m.q;
+  $("opts").replaceChildren(...m.opts.map(o=>{const b=el("button",o);b.onclick=()=>{
+    if(choice!==null) return; choice=o; b.className="on"; if(power) used[power]=true; powers();
+    send("ans",{n:m.n,choice:o,power});}; return b;}));
+  powers();
+}
+function powers(){
+  for(const p of ["x2","steal"]){$(p).disabled=!!used[p]||choice!==null;$(p).className=power===p?"on":"";}
+}
+for(const p of ["x2","steal"]) $(p).onclick=()=>{power=power===p?null:p;powers();};
+function chat(m){
+  const p=el("p",""), b=el("b",m.name+": "); p.append(b,m.text);
+  b.onclick=()=>{ if(m.from===id) return;
+    const mute=el("button","اكتم "+m.name), rep=el("button","أبلغ عن الرسالة");
+    mute.onclick=()=>{muted.add(m.from);p.remove();$("mod").replaceChildren();};
+    rep.onclick=()=>{location.href=`mailto:${REPORT_EMAIL}?subject=بلاغ&body=${encodeURIComponent(code+" | "+m.name+": "+m.text)}`;};
+    $("mod").replaceChildren(mute,rep);
+  };
+  $("chat").append(p); $("chat").scrollTop=1e9;
+}
+function say(){const t=$("msg").value.trim(); if(t){send("chat",{name:me,text:t});$("msg").value="";}}
+$("create").onclick=()=>enter(true); $("join").onclick=()=>enter(false); $("start").onclick=start;
+$("send").onclick=say; $("msg").onkeydown=e=>{if(e.key==="Enter")say();};
+$("copy").onclick=()=>navigator.clipboard.writeText(code);
+if("serviceWorker" in navigator&&location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");
+</script></body></html>
